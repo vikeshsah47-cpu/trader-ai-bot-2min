@@ -1,0 +1,88 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Trader AI Bot</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <div class="app">
+
+        <div class="header">
+            <div class="logo">AI</div>
+            <div>
+                <h1>Trader AI Bot</h1>
+                <p>Manual Signal System</p>
+            </div>
+        </div>
+
+        <div class="box green-box">
+            <label>ASSET</label>
+            <select id="asset">
+                <option>AUD/USD</option>
+                <option selected>EUR/USD</option>
+                <option>GBP/USD</option>
+                <option>USD/JPY</option>
+                <option>USD/CAD</option>
+                <option>USD/CHF</option>
+            </select>
+
+            <label>TIMEFRAME</label>
+            <select id="timeframe">
+                <option value="1">1 Minute</option>
+            </select>
+        </div>
+
+        <div class="signal-box">
+            <label>SIGNAL</label>
+            <div id="signal">--</div>
+            <p id="reason">Press GET SIGNAL to analyse</p>
+        </div>
+
+        <div class="timer-box">
+            <div id="timer">1:00</div>
+            <span>Signal Timer</span>
+        </div>
+
+        <button id="getSignal">GET SIGNAL</button>
+
+        <div class="indicator-area">
+            <div class="indicator">
+                <small>EMA 9/20</small>
+                <strong id="ema">--</strong>
+            </div>
+            <div class="indicator">
+                <small>RSI 14</small>
+                <strong id="rsi">--</strong>
+            </div>
+            <div class="indicator">
+                <small>BB 20,2</small>
+                <strong id="bb">--</strong>
+            </div>
+            <div class="indicator">
+                <small>ADX 14</small>
+                <strong id="adx">--</strong>
+            </div>
+        </div>
+
+        <div class="strategy">
+            <h2>AI Strategy</h2>
+            <p><b>EMA 9/20:</b> Trend direction</p>
+            <p><b>RSI 14:</b> Momentum confirmation</p>
+            <p><b>Bollinger Band:</b> Price position</p>
+            <p><b>ADX 14:</b> Trend strength</p>
+            <p class="warning">
+                ⚠️ Manual analysis only. No guaranteed profit.
+            </p>
+        </div>
+
+        <div class="footer">
+            Trader AI • EMA + RSI + BB + ADX
+        </div>
+    </div>
+
+    <script src="script.js"></script>
+</body>
+</html>
