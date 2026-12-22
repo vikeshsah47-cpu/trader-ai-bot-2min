@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="theme-color" content="#080e1b">
+<title>Trader AI Bot - 2 Minute</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div class="app">
+  <header class="header">
+    <div class="logo">AI</div>
+    <div>
+      <h1>Trader AI Bot</h1>
+      <p>2 MINUTE MANUAL SIGNAL SYSTEM</p>
+    </div>
+  </header>
+
+  <section class="panel">
+    <label for="asset">SELECT ASSET</label>
+    <select id="asset">
+      <option>AUD/USD</option>
+      <option selected>EUR/USD</option>
+      <option>GBP/USD</option>
+      <option>USD/JPY</option>
+      <option>USD/CAD</option>
+      <option>USD/CHF</option>
+      <option>EUR/GBP</option>
+      <option>EUR/JPY</option>
+      <option>GBP/JPY</option>
+      <option>AUD/JPY</option>
+    </select>
+
+    <label for="timeframe">TIMEFRAME</label>
+    <select id="timeframe" disabled>
+      <option value="2" selected>2 Minutes</option>
+    </select>
+  </section>
+
+  <section class="signal-box">
+    <div class="signal-title">TRADING SIGNAL</div>
+    <div id="signal" class="wait">WAIT</div>
+    <p id="reason">Press GET SIGNAL at 55–58 seconds of an odd minute.</p>
+  </section>
+
+  <section class="prices">
+    <div class="price-card">
+      <span>LIVE PRICE</span>
+      <strong id="livePrice">--</strong>
+    </div>
+    <div class="price-card">
+      <span>2 MIN CANDLE CLOSE</span>
+      <strong id="candlePrice">--</strong>
+    </div>
+  </section>
+
+  <section class="timer-box">
+    <div id="timer">00:00</div>
+    <span>TRADE COUNTDOWN</span>
+  </section>
+
+  <button id="getSignal">GET SIGNAL</button>
+
+  <section id="conflictPanel" class="conflict-panel" hidden>
+    <h3>INDICATOR CONFLICTS</h3>
+    <div id="indicatorConflicts"></div>
+  </section>
+
+  <footer>TRADER AI • MANUAL SIGNAL SYSTEM</footer>
+</div>
+
+<script src="script.js"></script>
+</body>
+</html>
