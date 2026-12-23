@@ -103,22 +103,7 @@ export default async (request) => {
 
         const candles = twoMinuteCandles.slice(-100);
 
-        if (Number.isFinite(expectedClose) && expectedClose > 0) {
-            if (expectedClose % 120000 !== 0) {
-                return json({ error: "Invalid expected candle close time" }, 400);
-            }
-            const exactCandle = candles.find(c => c.closeTime === expectedClose);
-            if (!exactCandle) {
-                return json({
-                    error: "Expected 2-minute candle is not updated yet",
-                    retryable: true,
-                    expectedClose,
-                    latestCloseTime: candles.at(-1)?.closeTime ?? null
-                }, 409);
-            }
-        }
-
-        if (candles.length < 50) {
+        if (candles.length < 30) {
             return json({
                 error: "Not enough candle history",
                 retryable: true,
@@ -126,7 +111,18 @@ export default async (request) => {
             }, 409);
         }
 
-        return json({ success: true, symbol, expectedClose, candles });
+        const exactMatch = Number.isFinite(expectedClose) && expectedClose > 0
+            ? candles.some(c => c.closeTime === expectedClose)
+            : false;
+
+        return json({
+            success: true,
+            symbol,
+            expectedClose: Number.isFinite(expectedClose) ? expectedClose : null,
+            exactMatch,
+            latestCloseTime: candles.at(-1)?.closeTime ?? null,
+            candles
+        });
     } catch (error) {
         return json({
             error: error?.message || "Market server error",
