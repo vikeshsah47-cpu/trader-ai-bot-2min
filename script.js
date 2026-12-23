@@ -4,9 +4,9 @@
    TRADER AI BOT - 2 MINUTE SIGNAL SYSTEM
    - Click window: last 2-5s (55s-58s of 2-min candle)
    - Analysis starts at 59s (expectedClose - 1000ms)
-   - Max 6 attempts (stops early if valid data arrives)
+   - Max 6 attempts (stops early as soon as valid/fresh data arrives)
    - Fallback to latest available candles after max attempts
-   - 7 indicators, min 5/7 + compulsory ADX & Supertrend
+   - 7 indicators, min 5/7 + compulsory ADX (+DI/-DI)
 ========================================= */
 
 const signalBox = document.getElementById("signal");
@@ -113,12 +113,12 @@ async function waitForAnalysisTime(expectedClose) {
 }
 
 /* =========================================
-   MARKET DATA - MAX 6 ATTEMPTS + FALLBACK
+   MARKET DATA - EARLY EXIT + MAX 6 FALLBACK
 ========================================= */
 
 async function getMarketData(symbol, expectedClose) {
     let lastError = "कैंडल डेटा उपलब्ध नहीं है";
-    let fallbackData = null;
+    let bestFallback = null;
 
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
         try {
@@ -168,6 +168,7 @@ async function getMarketData(symbol, expectedClose) {
                     Number.isFinite(c.high) &&
                     Number.isFinite(c.low) &&
                     Number.isFinite(c.close) &&
+                    c.close > 0 &&
                     c.high >= c.low
                 )
                 .sort((a, b) => a.time - b.time);
@@ -186,30 +187,30 @@ async function getMarketData(symbol, expectedClose) {
             }
 
             const latest = uniqueCandles[uniqueCandles.length - 1];
-            const parsedResult = {
-                candles: uniqueCandles,
-                closePrice: Number.isFinite(Number(data.closePrice))
-                    ? Number(data.closePrice)
-                    : latest.close,
-                isFallback: false
-            };
-
-            // आखिरी उपलब्ध वैध डेटा संभालकर रखें (अगर expectedClose मैच न हो तो फ़ॉलबैक के लिए)
-            fallbackData = { ...parsedResult, isFallback: true };
+            const closePrice = Number.isFinite(Number(data.closePrice)) && Number(data.closePrice) > 0
+                ? Number(data.closePrice)
+                : latest.close;
 
             const hasExpectedClose =
                 latest.closeTime === expectedClose ||
                 latest.time === expectedClose - TIMEFRAME_MS ||
-                latest.time === expectedClose;
+                data.exactMatch === true;
 
-            if (hasExpectedClose || attempt === MAX_ATTEMPTS) {
-                return {
-                    ...parsedResult,
-                    isFallback: !hasExpectedClose
-                };
+            bestFallback = {
+                candles: uniqueCandles,
+                closePrice,
+                isFallback: !hasExpectedClose,
+                attemptUsed: attempt
+            };
+
+            // Sahi price + fresh candle milte hi 6 ka wait kiye bina turant return
+            if (hasExpectedClose) {
+                return bestFallback;
             }
 
-            await sleep(RETRY_DELAY);
+            if (attempt < MAX_ATTEMPTS) {
+                await sleep(RETRY_DELAY);
+            }
         } catch (error) {
             lastError = error.message || "मार्केट डेटा त्रुटि";
             if (attempt < MAX_ATTEMPTS) {
@@ -218,9 +219,8 @@ async function getMarketData(symbol, expectedClose) {
         }
     }
 
-    // 6 कोशिशों के बाद भी ताज़ा कैंडल न मिले तो आखिरी उपलब्ध कैंडल्स से आगे बढ़ें
-    if (fallbackData) {
-        return fallbackData;
+    if (bestFallback) {
+        return bestFallback;
     }
 
     throw new Error(lastError);
@@ -499,14 +499,12 @@ function getIndicatorVotes(candles) {
 
     const upVotes = Object.values(votes).filter(v => v === "UP").length;
     const downVotes = Object.values(votes).filter(v => v === "DOWN").length;
-
     const adxConfirmed = votes.ADX !== "NEUTRAL";
-    const supertrendConfirmed = votes.Supertrend !== "NEUTRAL";
 
     let signal = "NO TRADE";
-    if (upVotes >= 5 && adxConfirmed && votes.ADX === "UP" && supertrendConfirmed && votes.Supertrend === "UP") {
+    if (upVotes >= 5 && adxConfirmed && votes.ADX === "UP") {
         signal = "UP";
-    } else if (downVotes >= 5 && adxConfirmed && votes.ADX === "DOWN" && supertrendConfirmed && votes.Supertrend === "DOWN") {
+    } else if (downVotes >= 5 && adxConfirmed && votes.ADX === "DOWN") {
         signal = "DOWN";
     }
 
@@ -579,7 +577,7 @@ async function runSignal() {
             showSignal(
                 result.signal,
                 result.signal.toLowerCase(),
-                `पुष्टि: ${count}/7 | ADX और Supertrend सहमत${fallbackNote}`
+                `पुष्टि: ${count}/7 | ADX (+DI/-DI) सहमत | Attempt ${marketData.attemptUsed}/${MAX_ATTEMPTS}${fallbackNote}`
             );
 
             if (result.againstIndicators.length && conflictPanel && conflictsBox) {
@@ -592,7 +590,7 @@ async function runSignal() {
             showSignal(
                 "NO TRADE",
                 "wait",
-                `UP: ${result.upVotes}/7 | DOWN: ${result.downVotes}/7 (5/7 + ADX & Supertrend ज़रूरी)`
+                `UP: ${result.upVotes}/7 | DOWN: ${result.downVotes}/7 (5/7 + ADX ज़रूरी) | Attempt ${marketData.attemptUsed}/${MAX_ATTEMPTS}`
             );
         }
     } catch (error) {
