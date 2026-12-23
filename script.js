@@ -1,9 +1,12 @@
-
 "use strict";
 
 /* =========================================
    TRADER AI BOT - 2 MINUTE SIGNAL SYSTEM
-   Maximum 6 market-data attempts
+   - Click window: last 2-5s (55s-58s)
+   - Analysis starts at 59s (expectedClose - 1000ms)
+   - 7 indicators, minimum 5/7 agreement
+   - Compulsory: ADX (+DI/-DI) & Supertrend
+   - Max 6 market-data attempts
 ========================================= */
 
 const signalBox = document.getElementById("signal");
@@ -16,9 +19,10 @@ const conflictPanel = document.getElementById("conflictPanel");
 const conflictsBox = document.getElementById("indicatorConflicts");
 
 const MAX_ATTEMPTS = 6;
-const RETRY_DELAY = 1200;
+const RETRY_DELAY = 1500;
 const TIMEFRAME_MS = 120000;
-const ANALYSIS_DELAY = 3500;
+const ANALYSIS_START_OFFSET_MS = 1000; // 59th second of the minute cycle
+const POST_CLOSE_SETTLE_MS = 1500;
 
 let tradeInterval = null;
 let busy = false;
@@ -71,7 +75,7 @@ function startTradeTimer() {
 function resetDisplay() {
     livePriceBox.textContent = "--";
     candlePriceBox.textContent = "--";
-    conflictsBox.innerHTML = "";
+    conflictsBox.textContent = "";
     conflictPanel.hidden = true;
     timerBox.textContent = "00:00";
 }
@@ -80,19 +84,25 @@ function resetDisplay() {
    TIME CONTROL
 ========================================= */
 
-function getNextBoundary() {
-    const now = Date.now();
+function getNextBoundary(now = Date.now()) {
     return Math.ceil(now / TIMEFRAME_MS) * TIMEFRAME_MS;
 }
 
 async function waitForAnalysisTime(expectedClose) {
-    while (Date.now() < expectedClose) {
-        showSignal("WAIT", "wait", "Waiting for the 2-minute candle to close...");
+    const analysisStartTime = expectedClose - ANALYSIS_START_OFFSET_MS;
+
+    while (Date.now() < analysisStartTime) {
+        showSignal("WAIT", "wait", "Waiting for 59s to start analysis...");
         await sleep(150);
     }
 
-    showSignal("ANALYSIS", "analysis", "Checking fresh market data...");
-    await sleep(ANALYSIS_DELAY);
+    showSignal("ANALYSIS", "analysis", "Analysis started at 59s. Waiting for candle close...");
+
+    while (Date.now() < expectedClose) {
+        await sleep(150);
+    }
+
+    await sleep(POST_CLOSE_SETTLE_MS);
 }
 
 /* =========================================
@@ -111,16 +121,13 @@ async function getMarketData(symbol, expectedClose) {
                 `/.netlify/functions/market?symbol=${encodeURIComponent(symbol)}` +
                 `&expectedClose=${expectedClose}&_=${Date.now()}`;
 
-            const response = await fetch(url, {
-                cache: "no-store"
-            });
+            const response = await fetch(url, { cache: "no-store" });
 
             let data;
-
             try {
                 data = await response.json();
             } catch {
-                throw new Error("Market server returned invalid data");
+                throw new Error("Market server returned invalid JSON");
             }
 
             if (!response.ok) {
@@ -159,10 +166,11 @@ async function getMarketData(symbol, expectedClose) {
                 )
                 .sort((a, b) => a.time - b.time);
 
-            const exactCandle = candles.find(
-                c => c.closeTime === expectedClose
+            const uniqueCandles = candles.filter(
+                (c, index, arr) => index === 0 || c.time !== arr[index - 1].time
             );
 
+            const exactCandle = uniqueCandles.find(c => c.closeTime === expectedClose);
             if (!exactCandle) {
                 lastError = "Expected 2-minute candle is not updated yet";
                 if (attempt < MAX_ATTEMPTS) {
@@ -171,11 +179,6 @@ async function getMarketData(symbol, expectedClose) {
                 }
                 break;
             }
-
-            const uniqueCandles = candles.filter(
-                (c, index, arr) =>
-                    index === 0 || c.time !== arr[index - 1].time
-            );
 
             if (uniqueCandles.length < 50) {
                 lastError = "Not enough candle history for indicators";
@@ -187,7 +190,6 @@ async function getMarketData(symbol, expectedClose) {
             }
 
             const latest = uniqueCandles[uniqueCandles.length - 1];
-
             if (
                 latest.closeTime !== expectedClose ||
                 latest.time !== expectedClose - TIMEFRAME_MS
@@ -204,10 +206,8 @@ async function getMarketData(symbol, expectedClose) {
                 candles: uniqueCandles,
                 closePrice: latest.close
             };
-
         } catch (error) {
             lastError = error.message || "Market data error";
-
             if (attempt < MAX_ATTEMPTS) {
                 await sleep(RETRY_DELAY);
             }
@@ -218,30 +218,41 @@ async function getMarketData(symbol, expectedClose) {
 }
 
 /* =========================================
-   LIVE PRICE - REQUEST AFTER VALID CANDLE
+   LIVE PRICE - MAX 6 ATTEMPTS
 ========================================= */
 
 async function getLivePrice(symbol) {
-    const response = await fetch(
-        `/.netlify/functions/price?symbol=${encodeURIComponent(symbol)}&_=${Date.now()}`,
-        { cache: "no-store" }
-    );
+    let lastError = "Live price unavailable";
 
-    let data;
+    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+        try {
+            const response = await fetch(
+                `/.netlify/functions/price?symbol=${encodeURIComponent(symbol)}&_=${Date.now()}`,
+                { cache: "no-store" }
+            );
 
-    try {
-        data = await response.json();
-    } catch {
-        throw new Error("Live price response is invalid");
+            let data;
+            try {
+                data = await response.json();
+            } catch {
+                throw new Error("Live price response is invalid");
+            }
+
+            const price = Number(data.price);
+            if (!response.ok || !Number.isFinite(price) || price <= 0) {
+                throw new Error(data.error || "Live price unavailable");
+            }
+
+            return price;
+        } catch (error) {
+            lastError = error.message || "Live price error";
+            if (attempt < MAX_ATTEMPTS) {
+                await sleep(RETRY_DELAY);
+            }
+        }
     }
 
-    const price = Number(data.price);
-
-    if (!response.ok || !Number.isFinite(price) || price <= 0) {
-        throw new Error(data.error || "Live price unavailable");
-    }
-
-    return price;
+    throw new Error(lastError);
 }
 
 /* =========================================
@@ -257,7 +268,6 @@ function ema(values, period) {
     for (let i = period; i < values.length; i++) {
         result = (values[i] - result) * multiplier + result;
     }
-
     return result;
 }
 
@@ -283,7 +293,6 @@ function rsi(values, period = 14) {
     }
 
     if (avgLoss === 0) return 100;
-
     const rs = avgGain / avgLoss;
     return 100 - 100 / (1 + rs);
 }
@@ -293,12 +302,7 @@ function bollinger(values, period = 20, multiplier = 2) {
 
     const slice = values.slice(-period);
     const middle = slice.reduce((a, b) => a + b, 0) / period;
-
-    const variance = slice.reduce(
-        (sum, value) => sum + Math.pow(value - middle, 2),
-        0
-    ) / period;
-
+    const variance = slice.reduce((sum, v) => sum + Math.pow(v - middle, 2), 0) / period;
     const deviation = Math.sqrt(variance);
 
     return {
@@ -312,23 +316,17 @@ function stochastic(candles, period = 14, smooth = 3) {
     if (candles.length < period + smooth - 1) return null;
 
     const kValues = [];
-
     for (let i = period - 1; i < candles.length; i++) {
         const part = candles.slice(i - period + 1, i + 1);
         const highest = Math.max(...part.map(c => c.high));
         const lowest = Math.min(...part.map(c => c.low));
         const close = candles[i].close;
-
-        const k = highest === lowest
-            ? 50
-            : ((close - lowest) / (highest - lowest)) * 100;
-
+        const k = highest === lowest ? 50 : ((close - lowest) / (highest - lowest)) * 100;
         kValues.push(k);
     }
 
     const k = kValues[kValues.length - 1];
     const d = kValues.slice(-smooth).reduce((a, b) => a + b, 0) / smooth;
-
     return { k, d };
 }
 
@@ -338,14 +336,9 @@ function cci(candles, period = 20) {
     const typical = candles.map(c => (c.high + c.low + c.close) / 3);
     const values = typical.slice(-period);
     const mean = values.reduce((a, b) => a + b, 0) / period;
-
-    const deviation = values.reduce(
-        (sum, value) => sum + Math.abs(value - mean),
-        0
-    ) / period;
+    const deviation = values.reduce((sum, v) => sum + Math.abs(v - mean), 0) / period;
 
     if (deviation === 0) return 0;
-
     return (typical[typical.length - 1] - mean) / (0.015 * deviation);
 }
 
@@ -353,11 +346,9 @@ function calculateATR(candles, period = 14) {
     if (candles.length < period + 1) return [];
 
     const tr = [];
-
     for (let i = 1; i < candles.length; i++) {
         const current = candles[i];
         const previous = candles[i - 1];
-
         tr.push(Math.max(
             current.high - current.low,
             Math.abs(current.high - previous.close),
@@ -367,14 +358,12 @@ function calculateATR(candles, period = 14) {
 
     const result = [];
     let currentATR = tr.slice(0, period).reduce((a, b) => a + b, 0) / period;
-
     result.push(currentATR);
 
     for (let i = period; i < tr.length; i++) {
         currentATR = ((currentATR * (period - 1)) + tr[i]) / period;
         result.push(currentATR);
     }
-
     return result;
 }
 
@@ -388,7 +377,6 @@ function adxIndicator(candles, period = 14) {
     for (let i = 1; i < candles.length; i++) {
         const current = candles[i];
         const previous = candles[i - 1];
-
         const upMove = current.high - previous.high;
         const downMove = previous.low - current.low;
 
@@ -397,7 +385,6 @@ function adxIndicator(candles, period = 14) {
             Math.abs(current.high - previous.close),
             Math.abs(current.low - previous.close)
         ));
-
         plusDM.push(upMove > downMove && upMove > 0 ? upMove : 0);
         minusDM.push(downMove > upMove && downMove > 0 ? downMove : 0);
     }
@@ -421,23 +408,17 @@ function adxIndicator(candles, period = 14) {
         minusDI = smTR === 0 ? 0 : 100 * smMinus / smTR;
 
         const total = plusDI + minusDI;
-        dxValues.push(total === 0 ? 0 :
-            100 * Math.abs(plusDI - minusDI) / total);
+        dxValues.push(total === 0 ? 0 : 100 * Math.abs(plusDI - minusDI) / total);
     }
 
     if (dxValues.length < period) return null;
 
     let adxValue = dxValues.slice(0, period).reduce((a, b) => a + b, 0) / period;
-
     for (let i = period; i < dxValues.length; i++) {
         adxValue = ((adxValue * (period - 1)) + dxValues[i]) / period;
     }
 
-    return {
-        adx: adxValue,
-        plusDI,
-        minusDI
-    };
+    return { adx: adxValue, plusDI, minusDI };
 }
 
 function supertrend(candles, period = 10, multiplier = 3) {
@@ -449,13 +430,11 @@ function supertrend(candles, period = 10, multiplier = 3) {
     let upperBand = 0;
     let lowerBand = 0;
     let direction = 1;
-
     const offset = period;
 
     for (let i = offset; i < candles.length; i++) {
         const candle = candles[i];
         const atr = atrValues[i - offset];
-
         if (!Number.isFinite(atr)) continue;
 
         const midpoint = (candle.high + candle.low) / 2;
@@ -470,18 +449,11 @@ function supertrend(candles, period = 10, multiplier = 3) {
         }
 
         const previousClose = candles[i - 1].close;
+        upperBand = basicUpper < upperBand || previousClose > upperBand ? basicUpper : upperBand;
+        lowerBand = basicLower > lowerBand || previousClose < lowerBand ? basicLower : lowerBand;
 
-        upperBand = basicUpper < upperBand || previousClose > upperBand
-            ? basicUpper : upperBand;
-
-        lowerBand = basicLower > lowerBand || previousClose < lowerBand
-            ? basicLower : lowerBand;
-
-        if (direction === 1 && candle.close < lowerBand) {
-            direction = -1;
-        } else if (direction === -1 && candle.close > upperBand) {
-            direction = 1;
-        }
+        if (direction === 1 && candle.close < lowerBand) direction = -1;
+        else if (direction === -1 && candle.close > upperBand) direction = 1;
     }
 
     return direction;
@@ -506,35 +478,25 @@ function getIndicatorVotes(candles) {
 
     if (
         [ema9, ema20, rsiValue, cciValue, supertrendDirection].some(
-            value => value === null || !Number.isFinite(value)
-        ) ||
-        !bb || !adx || !stoch
+            v => v === null || !Number.isFinite(v)
+        ) || !bb || !adx || !stoch
     ) {
         throw new Error("Indicator calculation incomplete");
     }
 
     const votes = {
         EMA: ema9 > ema20 ? "UP" : ema9 < ema20 ? "DOWN" : "NEUTRAL",
-
-        RSI: rsiValue >= 52 ? "UP" :
-             rsiValue <= 48 ? "DOWN" : "NEUTRAL",
-
+        RSI: rsiValue >= 52 ? "UP" : rsiValue <= 48 ? "DOWN" : "NEUTRAL",
         BB: last > bb.middle && last <= bb.upper ? "UP" :
             last < bb.middle && last >= bb.lower ? "DOWN" : "NEUTRAL",
-
         ADX: "NEUTRAL",
-
         Stochastic: stoch.k > stoch.d && stoch.k < 80 ? "UP" :
                     stoch.k < stoch.d && stoch.k > 20 ? "DOWN" : "NEUTRAL",
-
-        CCI: cciValue > 100 ? "UP" :
-             cciValue < -100 ? "DOWN" : "NEUTRAL",
-
+        CCI: cciValue > 100 ? "UP" : cciValue < -100 ? "DOWN" : "NEUTRAL",
         Supertrend: supertrendDirection === 1 ? "UP" : "DOWN"
     };
 
     const diDifference = Math.abs(adx.plusDI - adx.minusDI);
-
     if (adx.adx >= 22 && diDifference >= 2) {
         votes.ADX = adx.plusDI > adx.minusDI ? "UP" : "DOWN";
     }
@@ -542,42 +504,27 @@ function getIndicatorVotes(candles) {
     const upVotes = Object.values(votes).filter(v => v === "UP").length;
     const downVotes = Object.values(votes).filter(v => v === "DOWN").length;
 
-    const adxConfirmed =
-        adx.adx >= 22 &&
-        diDifference >= 2 &&
-        votes.ADX !== "NEUTRAL";
-
+    const adxConfirmed = adx.adx >= 22 && diDifference >= 2 && votes.ADX !== "NEUTRAL";
     const supertrendConfirmed = votes.Supertrend !== "NEUTRAL";
 
     let signal = "NO TRADE";
-
-    if (upVotes >= 5 && adxConfirmed &&
-        votes.ADX === "UP" && supertrendConfirmed &&
-        votes.Supertrend === "UP") {
+    if (upVotes >= 5 && adxConfirmed && votes.ADX === "UP" && supertrendConfirmed && votes.Supertrend === "UP") {
         signal = "UP";
-    } else if (downVotes >= 5 && adxConfirmed &&
-        votes.ADX === "DOWN" && supertrendConfirmed &&
-        votes.Supertrend === "DOWN") {
+    } else if (downVotes >= 5 && adxConfirmed && votes.ADX === "DOWN" && supertrendConfirmed && votes.Supertrend === "DOWN") {
         signal = "DOWN";
     }
 
-    const conflicts = Object.entries(votes)
-        .filter(([name, vote]) =>
-            signal !== "NO TRADE" &&
-            vote !== signal &&
-            vote !== "NEUTRAL"
-        )
-        .map(([name, vote]) => `${name}: ${vote}`);
+    // Show the remaining/non-matching indicators (up to 2 or all non-agreeing)
+    const nonMatching = Object.entries(votes)
+        .filter(([, vote]) => signal !== "NO TRADE" && vote !== signal)
+        .map(([name, vote]) => `${name} (${vote})`);
 
     return {
         signal,
         votes,
         upVotes,
         downVotes,
-        adx: adx.adx,
-        plusDI: adx.plusDI,
-        minusDI: adx.minusDI,
-        conflicts
+        nonMatching
     };
 }
 
@@ -596,93 +543,54 @@ async function runSignal() {
 
     try {
         const now = Date.now();
-        const expectedClose = getNextBoundary();
-
+        const expectedClose = getNextBoundary(now);
         const remaining = expectedClose - now;
 
+        // 55s-58s window = 2000ms to 5000ms before 2-min close
         if (remaining < 2000 || remaining > 5000) {
             showSignal(
                 "WAIT",
                 "wait",
-                "Press GET SIGNAL during the last 2–5 seconds before the 2-minute candle closes."
+                "Press GET SIGNAL between 55s and 58s (last 2–5s before candle close)."
             );
             return;
         }
-
-        showSignal("WAIT", "wait", "Waiting for the 2-minute candle to close...");
 
         await waitForAnalysisTime(expectedClose);
 
-        let marketData;
+        const marketData = await getMarketData(symbol, expectedClose);
+        candlePriceBox.textContent = formatPrice(marketData.closePrice, symbol);
 
-        try {
-            marketData = await getMarketData(symbol, expectedClose);
-        } catch (error) {
-            showSignal(
-                "NO TRADE",
-                "wait",
-                `Fresh candle data not confirmed after ${MAX_ATTEMPTS} attempts. ${error.message}`
-            );
-            return;
-        }
-
-        candlePriceBox.textContent =
-            formatPrice(marketData.closePrice, symbol);
-
-        let livePrice;
-
-        try {
-            livePrice = await getLivePrice(symbol);
-        } catch (error) {
-            showSignal("NO TRADE", "wait", "Live price unavailable. No signal issued.");
-            return;
-        }
-
+        const livePrice = await getLivePrice(symbol);
         livePriceBox.textContent = formatPrice(livePrice, symbol);
 
         const result = getIndicatorVotes(marketData.candles);
 
-        if (result.signal === "UP") {
+        if (result.signal === "UP" || result.signal === "DOWN") {
+            const count = result.signal === "UP" ? result.upVotes : result.downVotes;
             showSignal(
-                "UP",
-                "up",
-                `Confirmed: ${result.upVotes}/7 indicators. ADX and Supertrend confirmed.`
+                result.signal,
+                result.signal.toLowerCase(),
+                `Confirmed: ${count}/7. ADX (+DI/-DI) & Supertrend matched.`
             );
 
-            if (result.conflicts.length) {
+            if (result.nonMatching.length) {
                 conflictPanel.hidden = false;
-                conflictsBox.textContent = result.conflicts.join(" | ");
+                conflictsBox.textContent = result.nonMatching.slice(0, 2).join(" | ");
             }
 
             startTradeTimer();
-
-        } else if (result.signal === "DOWN") {
-            showSignal(
-                "DOWN",
-                "down",
-                `Confirmed: ${result.downVotes}/7 indicators. ADX and Supertrend confirmed.`
-            );
-
-            if (result.conflicts.length) {
-                conflictPanel.hidden = false;
-                conflictsBox.textContent = result.conflicts.join(" | ");
-            }
-
-            startTradeTimer();
-
         } else {
             showSignal(
                 "NO TRADE",
                 "wait",
-                `UP: ${result.upVotes}/7 | DOWN: ${result.downVotes}/7. Mandatory confirmations not satisfied or votes insufficient.`
+                `UP: ${result.upVotes}/7 | DOWN: ${result.downVotes}/7. Need 5/7 + ADX & Supertrend.`
             );
         }
-
     } catch (error) {
         showSignal("NO TRADE", "wait", error.message || "Analysis failed");
     } finally {
         busy = false;
-
         if (!tradeInterval) {
             getSignalBtn.disabled = false;
         }
@@ -694,5 +602,5 @@ getSignalBtn.addEventListener("click", runSignal);
 showSignal(
     "WAIT",
     "wait",
-    "Press GET SIGNAL during the last 2–5 seconds before the 2-minute candle closes."
+    "Press GET SIGNAL between 55s and 58s (last 2–5s before candle close)."
 );
