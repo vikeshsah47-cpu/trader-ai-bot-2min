@@ -1,3 +1,4 @@
+```text
 export default async (request) => {
     const headers = {
         "Content-Type": "application/json",
@@ -16,6 +17,7 @@ export default async (request) => {
     try {
         const url = new URL(request.url);
         const symbol = (url.searchParams.get("symbol") || "").toUpperCase().trim();
+        const includePrice = url.searchParams.get("includePrice") === "1";
         const expectedCloseParam = url.searchParams.get("expectedClose");
         const expectedClose = expectedCloseParam ? Number(expectedCloseParam) : NaN;
 
@@ -43,10 +45,22 @@ export default async (request) => {
         apiURL.searchParams.set("timezone", "UTC");
         apiURL.searchParams.set("apikey", apiKey);
 
-        const response = await fetch(apiURL.toString(), {
-            headers: { Accept: "application/json" },
-            cache: "no-store"
-        });
+        const priceURL = new URL("https://api.twelvedata.com/price");
+        priceURL.searchParams.set("symbol", symbol);
+        priceURL.searchParams.set("apikey", apiKey);
+
+        const [response, priceResponse] = await Promise.all([
+            fetch(apiURL.toString(), {
+                headers: { Accept: "application/json" },
+                cache: "no-store"
+            }),
+            includePrice
+                ? fetch(priceURL.toString(), {
+                    headers: { Accept: "application/json" },
+                    cache: "no-store"
+                }).catch(() => null)
+                : Promise.resolve(null)
+        ]);
 
         const result = await response.json();
 
@@ -57,6 +71,21 @@ export default async (request) => {
             }, 502);
         }
 
+        let livePrice = null;
+        if (includePrice && priceResponse && priceResponse.ok) {
+            try {
+                const priceData = await priceResponse.json();
+                const value = Number(priceData.price);
+                if (Number.isFinite(value) && value > 0) {
+                    livePrice = value;
+                }
+            } catch {
+                livePrice = null;
+            }
+        }
+
+        const serverTime = Date.now();
+
         function parseUTC(value) {
             if (typeof value !== "string") return NaN;
             const normalized = value.trim().replace(" ", "T");
@@ -64,6 +93,7 @@ export default async (request) => {
             return Date.parse(hasTimezone ? normalized : normalized + "Z");
         }
 
+        // Sirf wahi 1-min candles lo jinke poore 60 seconds complete ho chuke hon.
         const oneMinuteCandles = result.values
             .map(item => ({
                 time: parseUTC(item.datetime),
@@ -76,6 +106,7 @@ export default async (request) => {
                 Number.isFinite(c.time) &&
                 [c.open, c.high, c.low, c.close].every(Number.isFinite) &&
                 c.time % 60000 === 0 &&
+                c.time + 60000 <= serverTime &&
                 c.high >= c.low &&
                 c.high >= Math.max(c.open, c.close) &&
                 c.low <= Math.min(c.open, c.close)
@@ -111,6 +142,7 @@ export default async (request) => {
             }, 409);
         }
 
+        const latest = candles[candles.length - 1];
         const exactMatch = Number.isFinite(expectedClose) && expectedClose > 0
             ? candles.some(c => c.closeTime === expectedClose)
             : false;
@@ -120,7 +152,10 @@ export default async (request) => {
             symbol,
             expectedClose: Number.isFinite(expectedClose) ? expectedClose : null,
             exactMatch,
-            latestCloseTime: candles.at(-1)?.closeTime ?? null,
+            latestCloseTime: latest?.closeTime ?? null,
+            closePrice: latest?.close ?? null,
+            livePrice,
+            serverTime,
             candles
         });
     } catch (error) {
@@ -130,3 +165,4 @@ export default async (request) => {
         }, 500);
     }
 };
+```
