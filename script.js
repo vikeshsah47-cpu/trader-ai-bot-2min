@@ -1,12 +1,14 @@
+```javascript
 "use strict";
 
 /* =========================================
    TRADER AI BOT - 2 MINUTE SIGNAL SYSTEM
    - Click window: last 2-5s (55s-58s of 2-min candle)
    - Analysis starts at 59s (expectedClose - 1000ms)
-   - Max 6 attempts (stops early as soon as valid/fresh data arrives)
-   - Fallback to latest available candles after max attempts
-   - 7 indicators, min 5/7 + compulsory ADX (+DI/-DI)
+   - Closed candle fetch at :01.5 (3 attempts, 1500ms gap, no stale fallback)
+   - 7 indicators (1-min thresholds + Stochastic, CCI, Supertrend)
+   - Min 5/7 same direction + compulsory ADX (22, DI diff >= 2)
+   - No NEUTRAL label; only conflicting indicator names shown on signal
 ========================================= */
 
 const signalBox = document.getElementById("signal");
@@ -18,11 +20,11 @@ const getSignalBtn = document.getElementById("getSignal");
 const conflictPanel = document.getElementById("conflictPanel");
 const conflictsBox = document.getElementById("indicatorConflicts");
 
-const MAX_ATTEMPTS = 6;
-const RETRY_DELAY = 1200;
+const MAX_ATTEMPTS = 3;
+const RETRY_DELAY = 1500;
 const TIMEFRAME_MS = 120000;
 const ANALYSIS_START_OFFSET_MS = 1000;
-const POST_CLOSE_SETTLE_MS = 1200;
+const POST_CLOSE_SETTLE_MS = 1500;
 
 let tradeInterval = null;
 let busy = false;
@@ -30,7 +32,7 @@ let busy = false;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 function formatPrice(price, symbol) {
-    const digits = String(symbol).includes("JPY") ? 3 : 5;
+    const digits = /JPY/i.test(String(symbol)) ? 3 : 5;
     return Number(price).toFixed(digits);
 }
 
@@ -87,7 +89,7 @@ function resetDisplay() {
 }
 
 /* =========================================
-   TIME CONTROL
+   TIME CONTROL (1-min bot jaisa flow)
 ========================================= */
 
 function getNextBoundary(now = Date.now()) {
@@ -97,158 +99,114 @@ function getNextBoundary(now = Date.now()) {
 async function waitForAnalysisTime(expectedClose) {
     const analysisStartTime = expectedClose - ANALYSIS_START_OFFSET_MS;
 
-    while (Date.now() < analysisStartTime) {
-        const secLeft = Math.max(1, Math.ceil((analysisStartTime - Date.now()) / 1000));
-        showSignal("WAIT", "wait", `59s विश्लेषण का इंतज़ार (${secLeft}s)...`);
-        await sleep(150);
-    }
+    await sleep(Math.max(0, analysisStartTime - Date.now()));
 
-    showSignal("ANALYSIS", "analysis", "59s पर विश्लेषण शुरू... कैंडल बंद होने का इंतज़ार");
+    showSignal("ANALYSIS...", "analysis", "Closed candle confirm hone ka wait...");
 
-    while (Date.now() < expectedClose) {
-        await sleep(150);
-    }
-
-    await sleep(POST_CLOSE_SETTLE_MS);
+    const fetchTime = expectedClose + POST_CLOSE_SETTLE_MS;
+    await sleep(Math.max(0, fetchTime - Date.now()));
 }
 
 /* =========================================
-   MARKET DATA - EARLY EXIT + MAX 6 FALLBACK
+   MARKET DATA - 3 ATTEMPTS, NO STALE FALLBACK
 ========================================= */
 
 async function getMarketData(symbol, expectedClose) {
-    let lastError = "कैंडल डेटा उपलब्ध नहीं है";
-    let bestFallback = null;
+    const marketUrl =
+        `/.netlify/functions/market?symbol=${encodeURIComponent(symbol)}` +
+        `&includePrice=1&expectedClose=${expectedClose}&_=${Date.now()}`;
+
+    let lastError = "Nayi closed candle abhi data source par update nahi hui. Agli candle par dobara try karein.";
 
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+        showSignal(
+            "ANALYSIS...",
+            "analysis",
+            `Closed candle check ho rahi hai... (${attempt}/${MAX_ATTEMPTS})`
+        );
+
+        const response = await fetch(marketUrl, { cache: "no-store" });
+
+        let data;
         try {
-            showSignal(
-                "ANALYSIS",
-                "analysis",
-                `मार्केट डेटा जाँचा जा रहा है... (${attempt}/${MAX_ATTEMPTS})`
-            );
-
-            const url =
-                `/.netlify/functions/market?symbol=${encodeURIComponent(symbol)}` +
-                `&expectedClose=${expectedClose}&_=${Date.now()}`;
-
-            const response = await fetch(url, { cache: "no-store" });
-
-            let data;
-            try {
-                data = await response.json();
-            } catch {
-                throw new Error("सर्वर से अमान्य JSON मिला");
-            }
-
-            if (!response.ok) {
-                lastError = data.error || `मार्केट त्रुटि (${response.status})`;
-                if (attempt < MAX_ATTEMPTS) {
-                    await sleep(RETRY_DELAY);
-                    continue;
-                }
-                break;
-            }
-
-            if (!Array.isArray(data.candles) || data.candles.length === 0) {
-                throw new Error("कैंडल डेटा खाली है");
-            }
-
-            const candles = data.candles
-                .map(c => ({
-                    time: Number(c.time ?? c.timestamp ?? c.openTime ?? 0),
-                    closeTime: Number(c.closeTime ?? 0),
-                    open: Number(c.open),
-                    high: Number(c.high),
-                    low: Number(c.low),
-                    close: Number(c.close)
-                }))
-                .filter(c =>
-                    Number.isFinite(c.open) &&
-                    Number.isFinite(c.high) &&
-                    Number.isFinite(c.low) &&
-                    Number.isFinite(c.close) &&
-                    c.close > 0 &&
-                    c.high >= c.low
-                )
-                .sort((a, b) => a.time - b.time);
-
-            const uniqueCandles = candles.filter(
-                (c, index, arr) => index === 0 || c.time !== arr[index - 1].time || c.time === 0
-            );
-
-            if (uniqueCandles.length < 30) {
-                lastError = "इंडिकेटर्स के लिए पर्याप्त कैंडल नहीं हैं";
-                if (attempt < MAX_ATTEMPTS) {
-                    await sleep(RETRY_DELAY);
-                    continue;
-                }
-                break;
-            }
-
-            const latest = uniqueCandles[uniqueCandles.length - 1];
-            const closePrice = Number.isFinite(Number(data.closePrice)) && Number(data.closePrice) > 0
-                ? Number(data.closePrice)
-                : latest.close;
-
-            const hasExpectedClose =
-                latest.closeTime === expectedClose ||
-                latest.time === expectedClose - TIMEFRAME_MS ||
-                data.exactMatch === true;
-
-            bestFallback = {
-                candles: uniqueCandles,
-                closePrice,
-                isFallback: !hasExpectedClose,
-                attemptUsed: attempt
-            };
-
-            // Sahi price + fresh candle milte hi 6 ka wait kiye bina turant return
-            if (hasExpectedClose) {
-                return bestFallback;
-            }
-
-            if (attempt < MAX_ATTEMPTS) {
-                await sleep(RETRY_DELAY);
-            }
-        } catch (error) {
-            lastError = error.message || "मार्केट डेटा त्रुटि";
-            if (attempt < MAX_ATTEMPTS) {
-                await sleep(RETRY_DELAY);
-            }
+            data = await response.json();
+        } catch {
+            throw new Error("Market data response sahi format mein nahi mila.");
         }
-    }
 
-    if (bestFallback) {
-        return bestFallback;
+        if (!response.ok || !Array.isArray(data.candles)) {
+            lastError = data.error || `Market error (${response.status})`;
+            if (attempt < MAX_ATTEMPTS) {
+                await sleep(RETRY_DELAY);
+                continue;
+            }
+            throw new Error(lastError);
+        }
+
+        const fetchedAt = Number.isFinite(data.serverTime)
+            ? data.serverTime
+            : Date.now();
+
+        const candles = data.candles
+            .map(c => ({
+                time: Number(c.time ?? c.timestamp ?? c.openTime ?? 0),
+                closeTime: Number(c.closeTime ?? 0),
+                open: Number(c.open),
+                high: Number(c.high),
+                low: Number(c.low),
+                close: Number(c.close)
+            }))
+            .filter(c =>
+                Number.isFinite(c.time) &&
+                Number.isFinite(c.open) &&
+                Number.isFinite(c.high) &&
+                Number.isFinite(c.low) &&
+                Number.isFinite(c.close) &&
+                c.high >= c.low &&
+                (c.closeTime ? c.closeTime <= fetchedAt : c.time + TIMEFRAME_MS <= fetchedAt)
+            )
+            .sort((a, b) => a.time - b.time);
+
+        const uniqueCandles = candles.filter(
+            (c, index, arr) => index === 0 || c.time !== arr[index - 1].time
+        );
+
+        if (uniqueCandles.length < 30) {
+            lastError = "Analysis ke liye closed candle data kam hai.";
+            if (attempt < MAX_ATTEMPTS) {
+                await sleep(RETRY_DELAY);
+                continue;
+            }
+            throw new Error(lastError);
+        }
+
+        const lastClosed = uniqueCandles[uniqueCandles.length - 1];
+        const expectedClosedTime = Math.floor(fetchedAt / TIMEFRAME_MS) * TIMEFRAME_MS;
+
+        const hasExactClose =
+            data.exactMatch === true ||
+            Math.abs(lastClosed.closeTime - expectedClosedTime) <= 1000 ||
+            Math.abs(lastClosed.closeTime - expectedClose) <= 1000;
+
+        if (hasExactClose) {
+            const livePrice =
+                data.livePrice !== null && Number.isFinite(Number(data.livePrice))
+                    ? Number(data.livePrice)
+                    : null;
+
+            return {
+                candles: uniqueCandles,
+                closePrice: lastClosed.close,
+                livePrice
+            };
+        }
+
+        if (attempt < MAX_ATTEMPTS) {
+            await sleep(RETRY_DELAY);
+        }
     }
 
     throw new Error(lastError);
-}
-
-/* =========================================
-   LIVE PRICE - WITH FALLBACK
-========================================= */
-
-async function getLivePrice(symbol, fallbackPrice) {
-    for (let attempt = 1; attempt <= 3; attempt++) {
-        try {
-            const response = await fetch(
-                `/.netlify/functions/price?symbol=${encodeURIComponent(symbol)}&_=${Date.now()}`,
-                { cache: "no-store" }
-            );
-
-            const data = await response.json();
-            const price = Number(data.price);
-            if (response.ok && Number.isFinite(price) && price > 0) {
-                return price;
-            }
-        } catch {
-            if (attempt < 3) await sleep(600);
-        }
-    }
-
-    return fallbackPrice;
 }
 
 /* =========================================
@@ -288,7 +246,9 @@ function rsi(values, period = 14) {
         avgLoss = (avgLoss * (period - 1) + Math.max(-change, 0)) / period;
     }
 
+    if (avgGain === 0 && avgLoss === 0) return 50;
     if (avgLoss === 0) return 100;
+
     const rs = avgGain / avgLoss;
     return 100 - 100 / (1 + rs);
 }
@@ -363,6 +323,7 @@ function calculateATR(candles, period = 14) {
     return result;
 }
 
+// 1-min bot ke exact ADX calculation (off-by-one bug fixed).
 function adxIndicator(candles, period = 14) {
     if (candles.length < period * 2 + 1) return null;
 
@@ -393,8 +354,8 @@ function adxIndicator(candles, period = 14) {
     let plusDI = 0;
     let minusDI = 0;
 
-    for (let i = period; i < tr.length; i++) {
-        if (i > period) {
+    for (let i = period - 1; i < tr.length; i++) {
+        if (i >= period) {
             smTR = smTR - smTR / period + tr[i];
             smPlus = smPlus - smPlus / period + plusDM[i];
             smMinus = smMinus - smMinus / period + minusDM[i];
@@ -457,6 +418,8 @@ function supertrend(candles, period = 10, multiplier = 3) {
 
 /* =========================================
    SEVEN INDICATOR VOTES
+   - Exact thresholds match hone par hi UP/DOWN vote count hoga
+   - Compulsory: sirf ADX (adx >= 22 aur DI diff >= 2)
 ========================================= */
 
 function getIndicatorVotes(candles) {
@@ -477,40 +440,36 @@ function getIndicatorVotes(candles) {
             v => v === null || !Number.isFinite(v)
         ) || !bb || !adx || !stoch
     ) {
-        throw new Error("इंडिकेटर गणना अधूरी है");
+        throw new Error("Indicators calculate nahi ho paaye.");
     }
 
     const votes = {
-        EMA: ema9 > ema20 ? "UP" : ema9 < ema20 ? "DOWN" : "NEUTRAL",
-        RSI: rsiValue >= 52 ? "UP" : rsiValue <= 48 ? "DOWN" : "NEUTRAL",
-        BB: last > bb.middle && last <= bb.upper ? "UP" :
-            last < bb.middle && last >= bb.lower ? "DOWN" : "NEUTRAL",
-        ADX: "NEUTRAL",
+        EMA: ema9 > ema20 ? "UP" : ema9 < ema20 ? "DOWN" : null,
+        RSI: rsiValue >= 52 ? "UP" : rsiValue <= 48 ? "DOWN" : null,
+        BB: last > bb.middle && last < bb.upper ? "UP" :
+            last < bb.middle && last > bb.lower ? "DOWN" : null,
+        ADX: adx.adx >= 22 && adx.plusDI >= adx.minusDI + 2 ? "UP" :
+             adx.adx >= 22 && adx.minusDI >= adx.plusDI + 2 ? "DOWN" : null,
         Stochastic: stoch.k > stoch.d && stoch.k < 80 ? "UP" :
-                    stoch.k < stoch.d && stoch.k > 20 ? "DOWN" : "NEUTRAL",
-        CCI: cciValue > 100 ? "UP" : cciValue < -100 ? "DOWN" : "NEUTRAL",
+                    stoch.k < stoch.d && stoch.k > 20 ? "DOWN" : null,
+        CCI: cciValue > 100 ? "UP" : cciValue < -100 ? "DOWN" : null,
         Supertrend: supertrendDirection === 1 ? "UP" : "DOWN"
     };
 
-    const diDifference = Math.abs(adx.plusDI - adx.minusDI);
-    if (adx.adx >= 20 && diDifference >= 1) {
-        votes.ADX = adx.plusDI > adx.minusDI ? "UP" : "DOWN";
-    }
-
     const upVotes = Object.values(votes).filter(v => v === "UP").length;
     const downVotes = Object.values(votes).filter(v => v === "DOWN").length;
-    const adxConfirmed = votes.ADX !== "NEUTRAL";
 
     let signal = "NO TRADE";
-    if (upVotes >= 5 && adxConfirmed && votes.ADX === "UP") {
+    if (upVotes >= 5 && votes.ADX === "UP") {
         signal = "UP";
-    } else if (downVotes >= 5 && adxConfirmed && votes.ADX === "DOWN") {
+    } else if (downVotes >= 5 && votes.ADX === "DOWN") {
         signal = "DOWN";
     }
 
+    // Sirf wahi indicators jo final signal ke khilaaf (opposite direction) vote dein
     const againstIndicators = signal !== "NO TRADE"
         ? Object.entries(votes)
-            .filter(([, vote]) => vote !== signal)
+            .filter(([, vote]) => vote !== null && vote !== signal)
             .map(([name]) => name)
         : [];
 
@@ -534,7 +493,7 @@ async function runSignal() {
     const symbol = assetEl ? String(assetEl.value || "").trim() : "EUR/USD";
 
     if (!symbol) {
-        showSignal("NO TRADE", "wait", "Asset चुना नहीं गया है");
+        showSignal("NO TRADE", "wait", "Asset select nahi kiya gaya.");
         return;
     }
 
@@ -552,7 +511,7 @@ async function runSignal() {
             showSignal(
                 "WAIT",
                 "wait",
-                `कैंडल बंद होने से 2–5s पहले (55–58s) दबाएँ। अभी ${secLeft}s बाकी हैं।`
+                `Candle close hone se 2-5s pehle (55-58s) dabayein. Abhi ${secLeft}s baaki hain.`
             );
             return;
         }
@@ -560,24 +519,25 @@ async function runSignal() {
         await waitForAnalysisTime(expectedClose);
 
         const marketData = await getMarketData(symbol, expectedClose);
+
         if (candlePriceBox) {
             candlePriceBox.textContent = formatPrice(marketData.closePrice, symbol);
         }
 
-        const livePrice = await getLivePrice(symbol, marketData.closePrice);
         if (livePriceBox) {
-            livePriceBox.textContent = formatPrice(livePrice, symbol);
+            livePriceBox.textContent = Number.isFinite(marketData.livePrice)
+                ? formatPrice(marketData.livePrice, symbol)
+                : "Unavailable";
         }
 
         const result = getIndicatorVotes(marketData.candles);
 
         if (result.signal === "UP" || result.signal === "DOWN") {
             const count = result.signal === "UP" ? result.upVotes : result.downVotes;
-            const fallbackNote = marketData.isFallback ? " (आखिरी उपलब्ध कैंडल)" : "";
             showSignal(
                 result.signal,
                 result.signal.toLowerCase(),
-                `पुष्टि: ${count}/7 | ADX (+DI/-DI) सहमत | Attempt ${marketData.attemptUsed}/${MAX_ATTEMPTS}${fallbackNote}`
+                `Confirmed: ${count}/7 | ADX sahmat`
             );
 
             if (result.againstIndicators.length && conflictPanel && conflictsBox) {
@@ -590,11 +550,11 @@ async function runSignal() {
             showSignal(
                 "NO TRADE",
                 "wait",
-                `UP: ${result.upVotes}/7 | DOWN: ${result.downVotes}/7 (5/7 + ADX ज़रूरी) | Attempt ${marketData.attemptUsed}/${MAX_ATTEMPTS}`
+                `UP: ${result.upVotes}/7 | DOWN: ${result.downVotes}/7 (5/7 + ADX zaroori)`
             );
         }
     } catch (error) {
-        showSignal("NO TRADE", "wait", error.message || "विश्लेषण विफल");
+        showSignal("WAIT", "wait", error.message || "Analysis fail ho gaya.");
     } finally {
         busy = false;
         if (!tradeInterval && getSignalBtn) {
@@ -610,5 +570,6 @@ if (getSignalBtn) {
 showSignal(
     "WAIT",
     "wait",
-    "कैंडल बंद होने से 2–5s पहले (55–58s) GET SIGNAL दबाएँ।"
+    "Candle close hone se 2-5s pehle (55-58s) GET SIGNAL dabayein."
 );
+```
